@@ -15,8 +15,13 @@ packages alone does not configure Nix's runtime library search path.
 `python nixpacks-check.py` checks each dependency independently and reports all
 failures, without connecting to the database. Installation also runs `pip check`
 to detect incompatible package dependencies.
-The startup script runs migrations, collects static files,
-and starts Gunicorn on `0.0.0.0:8000`.
+The startup script verifies and installs the pinned bottle, smoke/fire, and pose
+models, runs migrations, collects static files, and starts Gunicorn on
+`0.0.0.0:8000`. The first start downloads about 18 MB from the pinned upstream
+sources. Configure persistent storage for `/app/models` so subsequent starts
+verify the local checkpoints without downloading again. Set
+`INSTALL_DETECTION_MODELS=0` if you manage model installation yourself.
+See [model provenance, licenses, and detection limitations](monitoring/MODELS.md).
 
 Configure runtime environment variables in Coolify:
 
@@ -42,7 +47,7 @@ Redeploy the backend after changing it.
 
 Use a supported database server, such as MySQL 8.4. The local MariaDB 10.4
 instance is too old for the current Django version. Configure persistent
-storage for `/app/media` and, if using uploaded model weights, `/app/models`.
+storage for `/app/media` and `/app/models`.
 This repository deploys the backend API; the frontend is a separate project.
 
 Tenant face photos and their matching vectors are stored in the database and

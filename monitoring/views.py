@@ -76,9 +76,6 @@ class CameraSourceViewSet(viewsets.ModelViewSet):
         height, width = frame.shape[:2]
         if width > preview_width:
             frame = cv2.resize(frame, (preview_width, max(1, round(height * preview_width / width))))
-        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-        if not ok:
-            return Response({"detail": "Unable to encode the camera frame."}, status=502)
         detect_requested = request.data.get("detect") is True
         detections = detector.detect(frame) if detect_requested else []
         faces = []
@@ -88,13 +85,18 @@ class CameraSourceViewSet(viewsets.ModelViewSet):
                 faces = identify_faces(frame)
             except (FaceModelUnavailable, cv2.error) as exc:
                 face_error = str(exc)
-        incidents = create_detection_incidents(frame, detections, source.name, room=source.room, source=source) if detections else []
+        incidents = create_detection_incidents(frame, detections, source.name, room=source.room, source=source) if detect_requested else []
+        preview = detector.annotate(frame, detections) if detections else frame
+        ok, encoded = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        if not ok:
+            return Response({"detail": "Unable to encode the camera frame."}, status=502)
         return Response({
             "image": "data:image/jpeg;base64," + base64.b64encode(encoded).decode("ascii"),
             "detections": [item.as_dict() for item in detections],
             "faces": faces,
             "face_recognition_error": face_error,
             "incidents_created": IncidentSerializer(incidents, many=True, context={"request": request}).data,
+            "model": detector.status() if detect_requested else None,
         }, headers={"Cache-Control": "no-store"})
 
 

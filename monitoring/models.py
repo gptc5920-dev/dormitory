@@ -28,6 +28,7 @@ class Incident(models.Model):
     class Type(models.TextChoices):
         PERSON = "person", "Person detected"
         BOTTLE = "bottle", "Bottle detected"
+        POSSIBLE_DRINKING = "possible_drinking", "Possible drinking gesture"
         POSSIBLE_SMOKE = "possible_smoke", "Possible smoke"
         POSSIBLE_FIRE = "possible_fire", "Possible fire"
         MANUAL = "manual", "Manual report"
@@ -73,6 +74,13 @@ class Incident(models.Model):
 class DetectionCooldown(models.Model):
     key = models.CharField(max_length=255, unique=True)
     last_triggered_at = models.DateTimeField()
+
+
+class DetectionConfirmation(models.Model):
+    key = models.CharField(max_length=64, unique=True)
+    last_seen_at = models.DateTimeField()
+    hits = models.PositiveIntegerField(default=1)
+    box = models.JSONField(default=list)
 
 
 class VideoJob(models.Model):

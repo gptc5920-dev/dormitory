@@ -17,6 +17,9 @@ RECOGNIZER_MODEL = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
 MIN_MATCH_SCORE = 0.45
 MIN_MATCH_MARGIN = 0.05
 MAX_IMAGE_SIDE = 1600
+# YuNet confidence varies with image size. 0.9 rejected clear resized photos;
+# keep detection separate from the stricter identity score and margin above.
+MIN_DETECTION_SCORE = 0.8
 _MODEL_LOCK = Lock()
 
 
@@ -33,7 +36,7 @@ def _models():
     if not DETECTOR_MODEL.is_file() or not RECOGNIZER_MODEL.is_file():
         raise FaceModelUnavailable("Face recognition models are unavailable on this server.")
     try:
-        detector = cv2.FaceDetectorYN.create(str(DETECTOR_MODEL), "", (320, 320), 0.9, 0.3, 5000)
+        detector = cv2.FaceDetectorYN.create(str(DETECTOR_MODEL), "", (320, 320), MIN_DETECTION_SCORE, 0.3, 5000)
         recognizer = cv2.FaceRecognizerSF.create(str(RECOGNIZER_MODEL), "")
     except cv2.error as exc:
         raise FaceModelUnavailable("Face recognition models could not be loaded.") from exc
@@ -41,7 +44,10 @@ def _models():
 
 
 def decode_image(content):
-    frame = cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_COLOR)
+    try:
+        frame = cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except cv2.error as exc:
+        raise FaceImageError("Choose a readable photo in JPEG, PNG, or WebP format.") from exc
     if frame is None:
         raise FaceImageError("Choose a readable photo in JPEG, PNG, or WebP format.")
     if frame.shape[0] * frame.shape[1] > 12_000_000:

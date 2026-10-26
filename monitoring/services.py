@@ -1,4 +1,6 @@
 from pathlib import Path
+from hashlib import sha256
+import json
 
 import cv2
 from django.conf import settings
@@ -7,7 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .detector import detector
-from .models import DetectionCooldown, Incident, VideoJob
+from .models import DetectionConfirmation, DetectionCooldown, Incident, VideoJob
 
 
 @transaction.atomic
@@ -26,9 +28,42 @@ def cooldown_allows(key):
     return True
 
 
+@transaction.atomic
+def confirm_detections(frame, detections, source_name, room=None, source=None, scope="live"):
+    """Persist consecutive evidence across workers, isolated by source and video."""
+    confirmed = [item for item in detections if item.incident_type not in {"possible_smoke", "possible_drinking"}]
+    height, width = frame.shape[:2]
+    now = timezone.now()
+    for kind in ("possible_smoke", "possible_drinking"):
+        identity = [scope, "source" if source else "name", source.pk if source else source_name, room.pk if room else None, kind]
+        key = sha256(json.dumps(identity).encode()).hexdigest()
+        candidates = [item for item in detections if item.incident_type == kind]
+        if not candidates:
+            DetectionConfirmation.objects.filter(key=key).delete()
+            continue
+        normalized = [(item, [item.box[0] / width, item.box[1] / height, item.box[2] / width, item.box[3] / height]) for item in candidates]
+        candidate, box = max(normalized, key=lambda pair: pair[0].confidence)
+        state, created = DetectionConfirmation.objects.select_for_update().get_or_create(
+            key=key, defaults={"last_seen_at": now, "hits": 0, "box": box},
+        )
+        gap = (now - state.last_seen_at).total_seconds()
+        matching = [pair for pair in normalized if detector._intersection_over_union(pair[1], state.box) >= 0.1]
+        if not created and 0 <= gap <= settings.DETECTION_CONFIRMATION_MAX_GAP_SECONDS and matching:
+            candidate, box = max(matching, key=lambda pair: pair[0].confidence)
+            state.hits = min(state.hits + 1, settings.DETECTION_CONFIRMATION_FRAMES)
+        else:
+            state.hits = 1
+        state.last_seen_at, state.box = now, box
+        state.save(update_fields=["hits", "last_seen_at", "box"])
+        if state.hits >= settings.DETECTION_CONFIRMATION_FRAMES:
+            confirmed.append(candidate)
+    return confirmed
+
+
 def create_detection_incidents(frame, detections, source_name, room=None, source=None, cooldown_scope="live"):
+    confirmed = confirm_detections(frame, detections, source_name, room, source, cooldown_scope)
     accepted = []
-    for detection in detections:
+    for detection in confirmed:
         room_key = room.pk if room else "none"
         source_key = source.pk if source else source_name
         key = f"{cooldown_scope}:{source_key}:{room_key}:{detection.incident_type}"
@@ -41,10 +76,11 @@ def create_detection_incidents(frame, detections, source_name, room=None, source
     annotated = detector.annotate(frame, detections)
     ok, encoded = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 88])
     for detection in accepted:
+        detail = " Alcohol content cannot be determined; staff must review the evidence." if detection.incident_type in {"bottle", "possible_drinking"} else ""
         incident = Incident.objects.create(
             incident_type=detection.incident_type,
             confidence=detection.confidence,
-            details=f"Automated {detection.label}; method: {detection.method}. Manager verification required.",
+            details=f"Automated {detection.label}; method: {detection.method}. Manager verification required.{detail}",
             detected_labels=[detection.as_dict()],
             source=source,
             source_name=source_name,

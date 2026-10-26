@@ -6,6 +6,9 @@ if [ "${1:-}" != "serve" ]; then
     exec "$@"
 fi
 
+if [ "${INSTALL_DETECTION_MODELS:-1}" = "1" ]; then
+    python manage.py install_detection_models
+fi
 python manage.py migrate --noinput
 python manage.py collectstatic --noinput
 exec gunicorn config.wsgi:application \

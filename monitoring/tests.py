@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -134,7 +135,8 @@ class MainWorkflowTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("frame", response.data)
 
-    def test_frame_detection_saves_snapshot_and_suppresses_duplicate(self):
+    @patch("monitoring.views.detector.detect", return_value=[Detection("possible_fire", "fire", .8, (90, 60, 190, 160), "trained_smoke_fire")])
+    def test_frame_detection_saves_snapshot_and_suppresses_duplicate(self, detect):
         self.authenticate()
         frame = np.zeros((240, 320, 3), dtype=np.uint8)
         frame[60:160, 90:190] = (0, 140, 255)

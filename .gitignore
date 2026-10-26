@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.log
+.env
+.env.*
+!.env.example
+.mysql-local/
+backups/
+config/database.local.json
+db.sqlite3
+media/
+staticfiles/
+models/*.pt
+models/*.download

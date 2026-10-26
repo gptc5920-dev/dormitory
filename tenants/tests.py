@@ -5,14 +5,16 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.core.files.uploadedfile import SimpleUploadedFile
 from unittest.mock import patch
+from pathlib import Path
 from rest_framework.test import APITestCase
+import cv2
 import numpy as np
 
 from accounts.models import User
 
 from .models import Room, Tenant, TenantFace
 from .serializers import RoomSerializer
-from .face_recognition import FaceImageError, identify_faces
+from .face_recognition import FaceImageError, FaceModelUnavailable, identify_faces
 
 
 class TenantModelTests(TestCase):
@@ -64,6 +66,27 @@ class TenantFaceApiTests(APITestCase):
         bad = SimpleUploadedFile("face.txt", b"not an image", content_type="text/plain")
         response = self.client.post(self.url, {"photo": bad}, format="multipart")
         self.assertEqual(response.status_code, 400)
+        self.assertFalse(TenantFace.objects.exists())
+
+    def test_empty_photo_is_a_validation_error(self):
+        self.client.force_authenticate(self.manager)
+        for url in ("/api/tenants/check-face/", self.url):
+            result = self.client.post(url, {
+                "photo": SimpleUploadedFile("empty.jpg", b"", content_type="image/jpeg"),
+            }, format="multipart")
+            self.assertEqual(result.status_code, 400)
+            self.assertIn("readable photo", result.data["photo"][0])
+        self.assertFalse(TenantFace.objects.exists())
+
+    def test_unavailable_models_report_service_error(self):
+        self.client.force_authenticate(self.manager)
+        with patch("tenants.views.enroll_face", side_effect=FaceModelUnavailable("Face recognition models are unavailable on this server.")):
+            for url in ("/api/tenants/check-face/", self.url):
+                result = self.client.post(url, {
+                    "photo": SimpleUploadedFile("face.jpg", b"photo", content_type="image/jpeg"),
+                }, format="multipart")
+                self.assertEqual(result.status_code, 503)
+                self.assertEqual(result["Cache-Control"], "no-store")
         self.assertFalse(TenantFace.objects.exists())
 
     def test_face_check_requires_one_face_and_does_not_enroll(self):
@@ -123,3 +146,47 @@ class TenantFaceApiTests(APITestCase):
             unknown = identify_faces(np.zeros((100, 100, 3), dtype=np.uint8))
         self.assertEqual(unknown[0]["status"], "unknown")
         self.assertIsNone(unknown[0]["tenant_id"])
+
+
+class RealFaceEnrollmentTests(APITestCase):
+    """Exercise the bundled ONNX models, multipart endpoints, and matching."""
+
+    def setUp(self):
+        self.manager = User.objects.create_user(username="face-manager", password="StrongPass123!")
+        self.tenant = Tenant.objects.create(first_name="Alex", last_name="Rivera", room=Room.objects.create(number="RF1"))
+        self.url = f"/api/tenants/{self.tenant.pk}/face-photo/"
+
+    def test_resized_photos_can_be_checked_saved_and_matched(self):
+        self.client.force_authenticate(self.manager)
+        frame = cv2.imread(str(Path(__file__).parent / "testdata" / "face.jpg"))
+        self.assertIsNotNone(frame)
+        for side in (160, 320, 512, 1600):
+            with self.subTest(side=side):
+                resized = cv2.resize(frame, (side, side))
+                ok, encoded = cv2.imencode(".jpg", resized)
+                self.assertTrue(ok)
+                def upload():
+                    return SimpleUploadedFile("face.jpg", encoded.tobytes(), content_type="image/jpeg")
+                checked = self.client.post("/api/tenants/check-face/", {"photo": upload()}, format="multipart")
+                self.assertEqual(checked.status_code, 200, checked.data)
+                saved = self.client.post(self.url, {"photo": upload()}, format="multipart")
+                self.assertEqual(saved.status_code, 200, saved.data)
+                entry = TenantFace.objects.get(tenant=self.tenant)
+                self.assertEqual(len(entry.embedding), 128)
+                self.assertTrue(np.isfinite(entry.embedding).all())
+                matches = identify_faces(resized)
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0]["tenant_id"], self.tenant.pk)
+                self.assertEqual(matches[0]["status"], "possible_match")
+
+    def test_blank_and_multiple_face_photos_are_rejected(self):
+        self.client.force_authenticate(self.manager)
+        frame = cv2.imread(str(Path(__file__).parent / "testdata" / "face.jpg"))
+        for image in (np.zeros((320, 320, 3), dtype=np.uint8), np.hstack([frame, frame])):
+            ok, encoded = cv2.imencode(".jpg", image)
+            self.assertTrue(ok)
+            result = self.client.post(self.url, {
+                "photo": SimpleUploadedFile("face.jpg", encoded.tobytes(), content_type="image/jpeg"),
+            }, format="multipart")
+            self.assertEqual(result.status_code, 400, result.data)
+        self.assertFalse(TenantFace.objects.exists())

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
 
 import cv2
 import numpy as np
@@ -24,8 +25,53 @@ class Detection:
         }
 
 
+class ModelBackend:
+    """Load locally installed models, retrying when a checkpoint changes."""
+
+    def __init__(self, path, task="detect"):
+        self.path = Path(path) if path else None
+        self.task, self.model, self.error, self.signature = task, None, "", None
+
+    def load(self):
+        try:
+            stat = self.path.stat() if self.path else None
+            signature = (stat.st_mtime_ns, stat.st_size) if stat else (None, None)
+        except OSError:
+            signature = (None, None)
+        if signature == self.signature:
+            return
+        self.signature, self.model, self.error = signature, None, ""
+        if signature == (None, None):
+            self.error = "Model file is not installed."
+            return
+        try:
+            from ultralytics import YOLO
+            self.model = YOLO(str(self.path), task=self.task)
+        except Exception as exc:
+            self.error = f"Unable to load model: {exc}"
+
+    @property
+    def labels(self):
+        if self.model is None:
+            return set()
+        names = self.model.names
+        return {str(name).strip().lower() for name in (names.values() if isinstance(names, dict) else names)}
+
+    def predict(self, frame, **options):
+        self.load()
+        if self.model is None:
+            return []
+        try:
+            results = self.model.predict(frame, verbose=False, **options)
+            self.error = ""
+            return results
+        except Exception as exc:
+            self.error = f"Model inference failed: {exc}"
+            return []
+
+
 class LightweightDetector:
-    """Lazy Nano-model adapter plus conservative, explicitly heuristic visual cues."""
+    """Independent object, smoke/fire, and pose models; no gray-color smoke guess."""
 
     LABEL_TYPES = {
         "person": "person",
@@ -36,59 +82,98 @@ class LightweightDetector:
     }
 
     def __init__(self):
-        self.model_path = Path(settings.YOLO_MODEL_PATH)
-        self.model = None
-        self.load_error = ""
-        self.load_attempted = False
-
-    @property
-    def has_weights(self):
-        return self.model_path.is_file()
+        self.objects = ModelBackend(settings.YOLO_MODEL_PATH)
+        self.hazards = ModelBackend(settings.SMOKE_MODEL_PATH)
+        self.pose = ModelBackend(settings.YOLO_POSE_MODEL_PATH, task="pose")
+        # Ultralytics predictors reuse mutable buffers between calls.
+        self.lock = RLock()
 
     def status(self):
-        return {
-            "weights_available": self.has_weights,
-            "weights_path": str(self.model_path),
-            "model_loaded": self.model is not None,
-            "load_error": self.load_error,
-            "mode": "YOLO Nano + visual-cue heuristics" if self.has_weights else "visual-cue heuristics and manual incidents",
-            "stock_model_support": ["person", "bottle"],
-            "custom_weight_support": ["smoke", "fire", "flame"],
-            "notice": "Smoke/fire visual cues are untrained heuristics unless custom trained weights are supplied; manager verification is required.",
-        }
-
-    def _load_model(self):
-        if self.load_attempted or not self.has_weights:
-            return
-        self.load_attempted = True
-        try:
-            from ultralytics import YOLO
-
-            self.model = YOLO(str(self.model_path))
-        except Exception as exc:  # Surface model/runtime problems through the status endpoint.
-            self.load_error = str(exc)
+        with self.lock:
+            for backend in (self.objects, self.hazards, self.pose):
+                backend.load()
+            bottle_ready = "bottle" in self.objects.labels and not self.objects.error
+            smoke_ready = any("smoke" in backend.labels and not backend.error for backend in (self.objects, self.hazards))
+            drinking_ready = bottle_ready and self.pose.model is not None and not self.pose.error
+            active = any(backend.model is not None and not backend.error for backend in (self.objects, self.hazards))
+            return {
+                "weights_available": self.objects.model is not None,
+                "model_loaded": self.objects.model is not None,
+                "load_error": self.objects.error,
+                "mode": "Trained object and smoke/fire detection" if smoke_ready else "Object detection and manual incidents" if active else "Manual incidents only",
+                "notice": "Smoke alerts use a trained model and repeated scans. Bottle and drinking-gesture detections do not establish alcohol use; manager verification is required.",
+                "stock_model_support": sorted(self.objects.labels & {"person", "bottle"}),
+                "custom_weight_support": sorted((self.objects.labels | self.hazards.labels) & {"smoke", "fire", "flame"}),
+                "capabilities": {
+                    "bottle": {"ready": bottle_ready, "detail": "Detects visible bottles; contents are unknown." if bottle_ready else self.objects.error or "The object model has no bottle class."},
+                    "smoke": {"ready": smoke_ready, "detail": f"Trained smoke model; requires {settings.DETECTION_CONFIRMATION_FRAMES} consecutive matching scans." if smoke_ready else self.hazards.error or "No trained smoke class is available."},
+                    "possible_drinking": {"ready": drinking_ready, "detail": "Bottle near the mouth with a raised hand; repeated scans required. Alcohol must be confirmed by staff." if drinking_ready else self.pose.error or "Bottle detection is required."},
+                },
+                "model_errors": {name: backend.error for name, backend in (("objects", self.objects), ("smoke_fire", self.hazards), ("pose", self.pose)) if backend.error},
+            }
 
     def detect(self, frame):
-        self._load_model()
-        detections = []
-        if self.model is not None:
-            detections.extend(self._detect_yolo(frame))
-        detections.extend(self._detect_visual_cues(frame))
-        return self._deduplicate(detections)
+        with self.lock:
+            thresholds = {"bottle": settings.YOLO_BOTTLE_CONFIDENCE, "person": settings.YOLO_CONFIDENCE,
+                          "possible_smoke": settings.SMOKE_CONFIDENCE, "possible_fire": settings.FIRE_CONFIDENCE}
+            detections = self._boxes(self.objects.predict(frame, conf=min(thresholds.values()), imgsz=settings.YOLO_IMAGE_SIZE), thresholds, "yolo")
+            detections.extend(self._boxes(self.hazards.predict(frame, conf=min(settings.SMOKE_CONFIDENCE, settings.FIRE_CONFIDENCE), imgsz=640),
+                                         {"possible_smoke": settings.SMOKE_CONFIDENCE, "possible_fire": settings.FIRE_CONFIDENCE}, "trained_smoke_fire"))
+            bottles = [item for item in detections if item.incident_type == "bottle"]
+            if bottles:
+                poses = []
+                for result in self.pose.predict(frame, conf=settings.YOLO_CONFIDENCE, imgsz=640):
+                    if result.keypoints is not None:
+                        poses.extend({"box": box, "points": points} for box, points in zip(result.boxes.xyxy.tolist(), result.keypoints.data.tolist()))
+                detections.extend(self._drinking_candidates(bottles, poses))
+            if settings.ENABLE_FIRE_VISUAL_CUES:
+                detections.extend(self._detect_visual_cues(frame))
+            return self._deduplicate(detections)
 
-    def _detect_yolo(self, frame):
+    @classmethod
+    def _boxes(cls, results, thresholds, method):
         found = []
-        results = self.model.predict(frame, conf=settings.YOLO_CONFIDENCE, verbose=False, imgsz=640)
         for result in results:
             names = result.names
             for box in result.boxes:
                 class_id = int(box.cls[0])
                 label = str(names[class_id]).lower().strip()
-                incident_type = self.LABEL_TYPES.get(label)
-                if not incident_type:
+                incident_type = cls.LABEL_TYPES.get(label)
+                confidence = float(box.conf[0])
+                if incident_type not in thresholds or confidence < thresholds[incident_type]:
                     continue
                 x1, y1, x2, y2 = [int(value) for value in box.xyxy[0].tolist()]
-                found.append(Detection(incident_type, label, float(box.conf[0]), (x1, y1, x2, y2), "yolo"))
+                found.append(Detection(incident_type, label, confidence, (x1, y1, x2, y2), method))
+        return found
+
+    @staticmethod
+    def _point_box_distance(point, box):
+        return float(np.hypot(max(box[0] - point[0], 0, point[0] - box[2]), max(box[1] - point[1], 0, point[1] - box[3])))
+
+    @classmethod
+    def _drinking_candidates(cls, bottles, poses):
+        found = []
+        for pose in poses:
+            points = np.asarray(pose["points"], dtype=float)
+            if points.shape != (17, 3) or not np.isfinite(points).all() or np.any(points[[0, 5, 6], 2] < 0.5):
+                continue
+            span = float(np.linalg.norm(points[5, :2] - points[6, :2]))
+            if span < 12:
+                continue
+            mouth = points[0, :2] + np.array([0, span * 0.15])
+            for bottle in bottles:
+                if cls._point_box_distance(mouth, bottle.box) > span * 0.25:
+                    continue
+                for elbow, wrist in ((7, 9), (8, 10)):
+                    if min(points[elbow, 2], points[wrist, 2]) < 0.5:
+                        continue
+                    hand = points[wrist, :2]
+                    if (hand[1] > points[elbow, 1] - span * 0.1 or np.linalg.norm(hand - mouth) > span * 0.65
+                            or cls._point_box_distance(hand, bottle.box) > span * 0.35):
+                        continue
+                    confidence = min(bottle.confidence, points[0, 2], points[wrist, 2], points[elbow, 2])
+                    found.append(Detection("possible_drinking", "Possible drinking gesture", float(confidence), tuple(int(value) for value in pose["box"]), "pose_bottle_proximity"))
+                    break
         return found
 
     def _detect_visual_cues(self, frame):
@@ -101,11 +186,7 @@ class LightweightDetector:
         fire_mask = cv2.morphologyEx(fire_mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
         cues.extend(self._contour_cues(fire_mask, frame_area, "possible_fire", "possible fire visual cue", 0.012, 0.30))
 
-        # A diffuse, low-saturation gray region can only be a smoke cue, never a diagnosis.
-        smoke_mask = cv2.inRange(hsv, np.array([0, 0, 85]), np.array([180, 38, 210]))
-        smoke_mask[int(height * 0.85):, :] = 0
-        smoke_mask = cv2.morphologyEx(smoke_mask, cv2.MORPH_OPEN, np.ones((11, 11), np.uint8))
-        cues.extend(self._contour_cues(smoke_mask, frame_area, "possible_smoke", "possible smoke visual cue", 0.08, 0.32, max_ratio=0.38))
+        # Legacy fire cues are opt-in. Gray regions are never treated as smoke.
         return cues
 
     @staticmethod
@@ -132,7 +213,7 @@ class LightweightDetector:
             return 0.0
         first_area = max(0, first[2] - first[0]) * max(0, first[3] - first[1])
         second_area = max(0, second[2] - second[0]) * max(0, second[3] - second[1])
-        return intersection / max(1, first_area + second_area - intersection)
+        return intersection / max(1e-12, first_area + second_area - intersection)
 
     @classmethod
     def _deduplicate(cls, detections, overlap_threshold=0.55):
@@ -151,7 +232,7 @@ class LightweightDetector:
     @staticmethod
     def annotate(frame, detections):
         annotated = frame.copy()
-        colors = {"person": (61, 145, 64), "bottle": (214, 142, 34), "possible_smoke": (120, 120, 120), "possible_fire": (35, 80, 220)}
+        colors = {"person": (61, 145, 64), "bottle": (214, 142, 34), "possible_drinking": (180, 80, 170), "possible_smoke": (120, 120, 120), "possible_fire": (35, 80, 220)}
         for detection in detections:
             x1, y1, x2, y2 = detection.box
             color = colors.get(detection.incident_type, (180, 100, 60))

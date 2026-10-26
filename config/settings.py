@@ -131,6 +131,15 @@ REST_FRAMEWORK = {
 
 YOLO_MODEL_PATH = os.environ.get("YOLO_MODEL_PATH", str(BASE_DIR / "models" / "yolo11n.pt"))
 YOLO_CONFIDENCE = float(os.environ.get("YOLO_CONFIDENCE", "0.45"))
+YOLO_BOTTLE_CONFIDENCE = float(os.environ.get("YOLO_BOTTLE_CONFIDENCE", "0.35"))
+YOLO_IMAGE_SIZE = int(os.environ.get("YOLO_IMAGE_SIZE", "960"))
+SMOKE_MODEL_PATH = os.environ.get("SMOKE_MODEL_PATH", str(BASE_DIR / "models" / "fire-smoke-yolov8n.pt"))
+SMOKE_CONFIDENCE = float(os.environ.get("SMOKE_CONFIDENCE", "0.55"))
+FIRE_CONFIDENCE = float(os.environ.get("FIRE_CONFIDENCE", "0.70"))
+YOLO_POSE_MODEL_PATH = os.environ.get("YOLO_POSE_MODEL_PATH", str(BASE_DIR / "models" / "yolo11n-pose.pt"))
+ENABLE_FIRE_VISUAL_CUES = os.environ.get("ENABLE_FIRE_VISUAL_CUES", "0") == "1"
+DETECTION_CONFIRMATION_FRAMES = max(1, int(os.environ.get("DETECTION_CONFIRMATION_FRAMES", "2")))
+DETECTION_CONFIRMATION_MAX_GAP_SECONDS = float(os.environ.get("DETECTION_CONFIRMATION_MAX_GAP_SECONDS", "15"))
 DETECTION_COOLDOWN_SECONDS = int(os.environ.get("DETECTION_COOLDOWN_SECONDS", "60"))
 VIDEO_SAMPLE_EVERY_FRAMES = int(os.environ.get("VIDEO_SAMPLE_EVERY_FRAMES", "15"))
 VIDEO_MAX_SAMPLED_FRAMES = int(os.environ.get("VIDEO_MAX_SAMPLED_FRAMES", "300"))
