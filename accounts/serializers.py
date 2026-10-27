@@ -11,7 +11,8 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "username", "first_name", "last_name", "email", "role", "is_active", "password"]
+        fields = ["id", "username", "first_name", "last_name", "email", "role", "is_active", "password", "desktop_alerts"]
+        read_only_fields = ["desktop_alerts"]
 
     def validate(self, attrs):
         if self.instance is None and not attrs.get("password"):
@@ -46,3 +47,27 @@ class UserSerializer(serializers.ModelSerializer):
 class LoginSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150, trim_whitespace=True)
     password = serializers.CharField(max_length=128, trim_whitespace=False, write_only=True)
+
+
+class AccountSettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ["id", "username", "first_name", "last_name", "email", "role", "is_active", "desktop_alerts"]
+        read_only_fields = ["id", "username", "role", "is_active"]
+
+
+class PasswordChangeSerializer(serializers.Serializer):
+    current_password = serializers.CharField(trim_whitespace=False, write_only=True, max_length=128)
+    new_password = serializers.CharField(trim_whitespace=False, write_only=True, max_length=128)
+    confirm_password = serializers.CharField(trim_whitespace=False, write_only=True, max_length=128)
+
+    def validate(self, attrs):
+        user = self.context["user"]
+        if not user.check_password(attrs["current_password"]):
+            raise serializers.ValidationError({"current_password": "The current password is incorrect."})
+        if attrs["new_password"] != attrs["confirm_password"]:
+            raise serializers.ValidationError({"confirm_password": "The passwords do not match."})
+        if attrs["new_password"] == attrs["current_password"]:
+            raise serializers.ValidationError({"new_password": "Choose a different password from your current password."})
+        validate_password(attrs["new_password"], user=user)
+        return attrs

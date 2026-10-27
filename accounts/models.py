@@ -13,6 +13,7 @@ class User(AbstractUser):
         MANAGER = "manager", "Manager"
 
     role = models.CharField(max_length=20, choices=Role.choices, default=Role.MANAGER)
+    desktop_alerts = models.BooleanField(default=True)
 
     @property
     def is_dormitory_manager(self):

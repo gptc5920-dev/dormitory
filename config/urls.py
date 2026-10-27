@@ -4,7 +4,7 @@ from django.contrib import admin
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from accounts.views import LoginView, LogoutView, MeView, UserViewSet
+from accounts.views import LoginView, LogoutView, MeView, PasswordChangeView, UserViewSet
 from monitoring.views import (
     CameraSourceViewSet,
     DashboardSummaryView,
@@ -38,6 +38,7 @@ urlpatterns = [
     path("api/auth/login/", LoginView.as_view(), name="login"),
     path("api/auth/logout/", LogoutView.as_view(), name="logout"),
     path("api/auth/me/", MeView.as_view(), name="me"),
+    path("api/auth/change-password/", PasswordChangeView.as_view(), name="change-password"),
     path("api/dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("api/reports/summary/", ReportSummaryView.as_view(), name="report-summary"),
     path("api/monitoring/status/", DetectorStatusView.as_view(), name="detector-status"),
