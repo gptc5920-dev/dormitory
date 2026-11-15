@@ -17,6 +17,7 @@ RECOGNIZER_MODEL = MODEL_DIR / "face_recognition_sface_2021dec.onnx"
 MIN_MATCH_SCORE = 0.45
 MIN_MATCH_MARGIN = 0.05
 MAX_IMAGE_SIDE = 1600
+MAX_FACE_PHOTOS = 10
 # YuNet confidence varies with image size. 0.9 rejected clear resized photos;
 # keep detection separate from the stricter identity score and margin above.
 MIN_DETECTION_SCORE = 0.8
@@ -97,11 +98,14 @@ def identify_faces(frame):
             if gallery:
                 try:
                     feature = recognizer.feature(recognizer.alignCrop(resized, face))
-                    scores = sorted(
-                        ((float(recognizer.match(feature, np.asarray(entry.embedding, dtype=np.float32).reshape(1, -1), cv2.FaceRecognizerSF_FR_COSINE)), entry)
-                         for entry in gallery),
-                        key=lambda pair: pair[0], reverse=True,
-                    )
+                    # Compare every angle, but calculate ambiguity between people.
+                    # Two good samples of the same tenant must not reject each other.
+                    tenant_scores = {}
+                    for entry in gallery:
+                        score = float(recognizer.match(feature, np.asarray(entry.embedding, dtype=np.float32).reshape(1, -1), cv2.FaceRecognizerSF_FR_COSINE))
+                        if entry.tenant_id not in tenant_scores or score > tenant_scores[entry.tenant_id][0]:
+                            tenant_scores[entry.tenant_id] = (score, entry)
+                    scores = sorted(tenant_scores.values(), key=lambda pair: pair[0], reverse=True)
                 except cv2.error:
                     continue
             best_score, best_entry = scores[0] if scores else (0.0, None)

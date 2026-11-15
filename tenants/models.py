@@ -69,7 +69,7 @@ class Tenant(models.Model):
 
 
 class TenantFace(models.Model):
-    tenant = models.OneToOneField(Tenant, on_delete=models.CASCADE, related_name="face")
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="faces")
     photo = models.BinaryField()
     embedding = models.JSONField()
     updated_at = models.DateTimeField(auto_now=True)

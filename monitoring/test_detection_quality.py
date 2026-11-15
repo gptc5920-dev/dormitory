@@ -141,7 +141,7 @@ class ConfirmationTests(TestCase):
             self.assertEqual([item.incident_type for item in second], ["possible_drinking"])
             self.assertEqual(second[0].status, "new")
             self.assertTrue(second[0].snapshot.name)
-            self.assertIn("Alcohol content cannot be determined", second[0].details)
+            self.assertIn("contents cannot be determined", second[0].details)
 
 
 class ModelInstallationTests(SimpleTestCase):

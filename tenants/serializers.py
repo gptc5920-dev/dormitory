@@ -38,6 +38,7 @@ class TenantSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(read_only=True)
     room_number = serializers.CharField(source="room.number", read_only=True)
     has_face_photo = serializers.SerializerMethodField()
+    face_photo_count = serializers.IntegerField(read_only=True)
     is_active = serializers.BooleanField(required=False, default=True)
 
     class Meta:
@@ -45,7 +46,7 @@ class TenantSerializer(serializers.ModelSerializer):
         fields = [
             "id", "reference", "first_name", "last_name", "full_name", "email", "phone",
             "emergency_contact", "room", "room_number", "enrolled_on", "move_in_date", "is_active", "notes",
-            "has_face_photo",
+            "has_face_photo", "face_photo_count",
         ]
         read_only_fields = ["reference", "enrolled_on"]
 
@@ -63,7 +64,8 @@ class TenantSerializer(serializers.ModelSerializer):
         return attrs
 
     def get_has_face_photo(self, obj):
-        return hasattr(obj, "face")
+        count = getattr(obj, "face_photo_count", None)
+        return count > 0 if count is not None else obj.faces.exists()
 
 
 class RoomFilterSerializer(serializers.Serializer):

@@ -148,6 +148,93 @@ class TenantFaceApiTests(APITestCase):
         self.assertIsNone(unknown[0]["tenant_id"])
 
 
+class MultiPhotoEnrollmentTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(User.objects.create_user(username="multi-manager"))
+        room = Room.objects.create(number="MP1")
+        self.tenant = Tenant.objects.create(first_name="Alex", last_name="Rivera", room=room)
+        self.other = Tenant.objects.create(first_name="Sam", last_name="Lee", room=room)
+        self.url = f"/api/tenants/{self.tenant.pk}/face-photo/"
+
+    def upload(self, name="face.jpg"):
+        return SimpleUploadedFile(name, b"photo", content_type="image/jpeg")
+
+    def test_batch_saves_private_photos_and_preserves_selected_angles(self):
+        with patch("tenants.views.enroll_face", side_effect=[(b"front", [0.7, 0.3]), (b"left", [0.8, 0.2])]):
+            saved = self.client.post(self.url, {"photo": [self.upload(), self.upload("left.jpg")]}, format="multipart")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data["face_photo_count"], 2)
+        photos = self.client.get(self.url)
+        self.assertEqual(len(photos.data["images"]), 2)
+        self.assertNotIn("embedding", photos.data["images"][0])
+        self.assertEqual(photos["Cache-Control"], "no-store")
+        kept = photos.data["images"][1]["id"]
+        with patch("tenants.views.enroll_face", return_value=(b"right", [0.9, 0.1])):
+            updated = self.client.post(self.url, {"keep_ids": f"[{kept}]", "photo": self.upload("right.jpg")}, format="multipart")
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(set(bytes(face.photo) for face in self.tenant.faces.all()), {b"left", b"right"})
+        listing = self.client.get("/api/tenants/")
+        tenant = next(item for item in listing.data["results"] if item["id"] == self.tenant.pk)
+        self.assertEqual(tenant["face_photo_count"], 2)
+        self.assertTrue(tenant["has_face_photo"])
+        self.assertEqual(self.client.delete(self.url).status_code, 204)
+        self.assertFalse(self.tenant.faces.exists())
+
+    def test_bad_batch_keeps_previous_enrollment_intact(self):
+        original = TenantFace.objects.create(tenant=self.tenant, photo=b"original", embedding=[0.8, 0.2])
+        with patch("tenants.views.enroll_face", side_effect=[(b"new", [0.9, 0.1]), FaceImageError("No face detected.")]):
+            result = self.client.post(self.url, {"photo": [self.upload(), self.upload()]}, format="multipart")
+        self.assertEqual(result.status_code, 400)
+        self.assertIn("Photo 2", result.data["photo"][0])
+        self.assertEqual(list(self.tenant.faces.values_list("pk", flat=True)), [original.pk])
+
+    def test_limits_and_foreign_photo_ids_are_rejected(self):
+        foreign = TenantFace.objects.create(tenant=self.other, photo=b"other", embedding=[0.6, 0.4])
+        for keep_ids in (f"[{foreign.pk}]", "{}", "[true]", "[1,1]", "invalid"):
+            result = self.client.post(self.url, {"keep_ids": keep_ids}, format="multipart")
+            self.assertEqual(result.status_code, 400)
+        with patch("tenants.views.enroll_face") as enroll:
+            result = self.client.post(self.url, {"photo": [self.upload() for _ in range(11)]}, format="multipart")
+            self.assertEqual(result.status_code, 400)
+            enroll.assert_not_called()
+        self.assertFalse(self.tenant.faces.exists())
+        self.assertTrue(self.other.faces.filter(pk=foreign.pk).exists())
+
+    def test_removing_one_saved_angle_needs_no_reupload(self):
+        removed = TenantFace.objects.create(tenant=self.tenant, photo=b"front", embedding=[0.8, 0.2])
+        kept = TenantFace.objects.create(tenant=self.tenant, photo=b"left", embedding=[0.9, 0.1])
+        result = self.client.post(self.url, {"keep_ids": f"[{kept.pk}]"}, format="multipart")
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(TenantFace.objects.filter(pk=removed.pk).exists())
+        self.assertTrue(TenantFace.objects.filter(pk=kept.pk).exists())
+
+    def test_matching_uses_best_angle_and_margin_between_different_tenants(self):
+        TenantFace.objects.create(tenant=self.tenant, photo=b"front", embedding=[0.3, 0.7])
+        TenantFace.objects.create(tenant=self.tenant, photo=b"left", embedding=[0.80, 0.2])
+        TenantFace.objects.create(tenant=self.tenant, photo=b"right", embedding=[0.79, 0.21])
+        competitor = TenantFace.objects.create(tenant=self.other, photo=b"other", embedding=[0.6, 0.4])
+
+        class Recognizer:
+            def alignCrop(self, frame, face):
+                return frame
+
+            def feature(self, frame):
+                return np.asarray([[1.0, 0.0]], dtype=np.float32)
+
+            def match(self, feature, embedding, distance_type):
+                return float(embedding[0, 0])
+
+        face = np.asarray([[10, 10, 20, 20] + [0] * 11], dtype=np.float32)
+        with patch("tenants.face_recognition._models", return_value=(object(), Recognizer())), patch("tenants.face_recognition._faces", return_value=face):
+            matched = identify_faces(np.zeros((100, 100, 3), dtype=np.uint8))[0]
+            self.assertEqual(matched["tenant_id"], self.tenant.pk)
+            self.assertEqual(matched["match_score"], 0.8)
+            competitor.embedding = [0.78, 0.22]
+            competitor.save()
+            ambiguous = identify_faces(np.zeros((100, 100, 3), dtype=np.uint8))[0]
+            self.assertEqual(ambiguous["status"], "unknown")
+
+
 class RealFaceEnrollmentTests(APITestCase):
     """Exercise the bundled ONNX models, multipart endpoints, and matching."""
 

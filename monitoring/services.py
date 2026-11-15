@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .detector import detector
+from .incident_descriptions import detection_description
 from .models import DetectionConfirmation, DetectionCooldown, Incident, VideoJob
 
 
@@ -76,11 +77,10 @@ def create_detection_incidents(frame, detections, source_name, room=None, source
     annotated = detector.annotate(frame, detections)
     ok, encoded = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 88])
     for detection in accepted:
-        detail = " Alcohol content cannot be determined; staff must review the evidence." if detection.incident_type in {"bottle", "possible_drinking"} else ""
         incident = Incident.objects.create(
             incident_type=detection.incident_type,
             confidence=detection.confidence,
-            details=f"Automated {detection.label}; method: {detection.method}. Manager verification required.{detail}",
+            details=detection_description(detection.incident_type),
             detected_labels=[detection.as_dict()],
             source=source,
             source_name=source_name,

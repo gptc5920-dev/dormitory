@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from tenants.models import Room, Tenant
+from .incident_descriptions import display_incident_details
 from .models import CameraSource, Incident, VideoJob
 
 
@@ -86,6 +87,11 @@ class IncidentSerializer(serializers.ModelSerializer):
 
     def get_source_display(self, obj):
         return obj.source_name or (obj.source.name if obj.source else "Manual")
+
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        result["details"] = display_incident_details(instance)
+        return result
 
     def validate_snapshot(self, upload):
         return _validate_upload_size(upload, settings.MAX_IMAGE_UPLOAD_BYTES, "Snapshot")
