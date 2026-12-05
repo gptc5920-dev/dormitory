@@ -24,6 +24,12 @@ class CameraSource(models.Model):
         return self.name
 
 
+class SharedCameraFrame(models.Model):
+    source = models.OneToOneField(CameraSource, on_delete=models.CASCADE, related_name="shared_frame")
+    image = models.BinaryField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class Incident(models.Model):
     class Type(models.TextChoices):
         PERSON = "person", "Person detected"

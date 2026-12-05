@@ -1,8 +1,10 @@
 from datetime import datetime, time, timedelta
 import base64
+from io import BytesIO
 
 import cv2
 import numpy as np
+from PIL import Image, UnidentifiedImageError
 from django.conf import settings
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
@@ -17,7 +19,7 @@ from tenants.face_recognition import FaceModelUnavailable, identify_faces
 from violations.models import DormitoryRule, Violation, Warning
 from .detector import detector
 from .ip_camera import CameraFrameUnavailable, camera_frames
-from .models import CameraSource, Incident, VideoJob
+from .models import CameraSource, Incident, SharedCameraFrame, VideoJob
 from .serializers import (
     AssignIncidentSerializer,
     CameraSourceSerializer,
@@ -54,6 +56,35 @@ class CameraSourceViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         camera_frames.remove(instance.pk)
         super().perform_destroy(instance)
+
+    @decorators.action(detail=True, methods=["get", "post"], url_path="shared-frame", parser_classes=[MultiPartParser, FormParser, JSONParser])
+    def shared_frame(self, request, pk=None):
+        source = self.get_object()
+        if not source.is_enabled or source.source_type != CameraSource.SourceType.WEBCAM:
+            return Response({"detail": "This source is not an enabled browser camera."}, status=400)
+        headers = {"Cache-Control": "no-store"}
+        if request.method == "GET":
+            cutoff = timezone.now() - timedelta(seconds=12)
+            SharedCameraFrame.objects.filter(source=source, updated_at__lt=cutoff).delete()
+            frame = SharedCameraFrame.objects.filter(source=source, updated_at__gte=cutoff).first()
+            if frame is None:
+                return Response({"image": None}, headers=headers)
+            return Response({"image": "data:image/jpeg;base64," + base64.b64encode(bytes(frame.image)).decode("ascii")}, headers=headers)
+        upload = request.FILES.get("frame")
+        if not upload or upload.size > 512 * 1024:
+            return Response({"detail": "A JPEG frame of at most 512 KB is required."}, status=400)
+        raw = upload.read()
+        if not raw.startswith(b"\xff\xd8\xff"):
+            return Response({"detail": "A JPEG frame is required."}, status=400)
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                if image.format != "JPEG" or image.width > 1920 or image.height > 1080:
+                    raise ValueError
+                image.verify()
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+            return Response({"detail": "Invalid or oversized frame."}, status=400)
+        SharedCameraFrame.objects.update_or_create(source=source, defaults={"image": raw})
+        return Response(status=status.HTTP_204_NO_CONTENT, headers=headers)
 
     @decorators.action(detail=True, methods=["post"])
     def snapshot(self, request, pk=None):
