@@ -66,8 +66,10 @@ class CameraSourceViewSet(viewsets.ModelViewSet):
         headers = {"Cache-Control": "no-store"}
         if request.method == "GET":
             cutoff = timezone.now() - timedelta(seconds=12)
-            SharedCameraFrame.objects.filter(source=source, updated_at__lt=cutoff).delete()
-            frame = SharedCameraFrame.objects.filter(source=source, updated_at__gte=cutoff).first()
+            frame = SharedCameraFrame.objects.filter(source=source).first()
+            if frame is not None and frame.updated_at < cutoff:
+                SharedCameraFrame.objects.filter(pk=frame.pk, updated_at__lt=cutoff).delete()
+                frame = None
             if frame is None:
                 return Response({"image": None}, headers=headers)
             return Response({"image": "data:image/jpeg;base64," + base64.b64encode(bytes(frame.image)).decode("ascii")}, headers=headers)
@@ -164,7 +166,9 @@ class IncidentViewSet(viewsets.ModelViewSet):
             return Response({"cursor": latest, "results": []}, headers={"Cache-Control": "no-store"})
         if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 18:
             return Response({"detail": "Invalid alert cursor."}, status=400)
-        incidents = list(anomalies.filter(pk__gt=int(cursor)).select_related("source", "room").order_by("pk")[:100])
+        incidents = list(anomalies.filter(pk__gt=int(cursor)).select_related("source", "room", "assigned_tenant", "verified_by").annotate(
+            has_database_evidence=Exists(IncidentEvidence.objects.filter(incident_id=OuterRef("pk")))
+        ).order_by("pk")[:100])
         return Response({"cursor": incidents[-1].pk if incidents else int(cursor),
                          "results": IncidentSerializer(incidents, many=True, context={"request": request}).data},
                         headers={"Cache-Control": "no-store"})
@@ -317,7 +321,9 @@ class DashboardSummaryView(APIView):
             verified=Count("id", filter=Q(status=Incident.Status.VERIFIED)),
             today=Count("id", filter=Q(occurred_at__gte=today_start, occurred_at__lt=today_end)),
         )
-        recent = Incident.objects.select_related("room", "assigned_tenant", "verified_by", "source")[:8]
+        recent = Incident.objects.select_related("room", "assigned_tenant", "verified_by", "source").annotate(
+            has_database_evidence=Exists(IncidentEvidence.objects.filter(incident_id=OuterRef("pk")))
+        )[:8]
         total_beds = room_totals["total_beds"] or 0
         return Response({
             "active_tenants": active_tenants,
