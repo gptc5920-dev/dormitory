@@ -82,6 +82,12 @@ class DetectionCooldown(models.Model):
     last_triggered_at = models.DateTimeField()
 
 
+class IncidentEvidence(models.Model):
+    incident = models.OneToOneField(Incident, on_delete=models.CASCADE, related_name="evidence")
+    image = models.BinaryField()
+    content_type = models.CharField(max_length=64, default="image/jpeg")
+
+
 class DetectionConfirmation(models.Model):
     key = models.CharField(max_length=64, unique=True)
     last_seen_at = models.DateTimeField()

@@ -6,7 +6,8 @@ import cv2
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 from django.conf import settings
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Exists, OuterRef, Q, Sum
+from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from rest_framework import decorators, status, viewsets
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -19,7 +20,7 @@ from tenants.face_recognition import FaceModelUnavailable, identify_faces
 from violations.models import DormitoryRule, Violation, Warning
 from .detector import detector
 from .ip_camera import CameraFrameUnavailable, camera_frames
-from .models import CameraSource, Incident, SharedCameraFrame, VideoJob
+from .models import CameraSource, Incident, IncidentEvidence, SharedCameraFrame, VideoJob
 from .serializers import (
     AssignIncidentSerializer,
     CameraSourceSerializer,
@@ -136,6 +137,23 @@ class IncidentViewSet(viewsets.ModelViewSet):
     permission_classes = [IsDormitoryManager]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
+    @decorators.action(detail=True, methods=["get"], url_path="evidence")
+    def evidence(self, request, pk=None):
+        incident = self.get_object()
+        saved = IncidentEvidence.objects.filter(incident=incident).first()
+        if saved is not None:
+            response = HttpResponse(bytes(saved.image), content_type=saved.content_type)
+        elif incident.snapshot:
+            try:
+                response = FileResponse(incident.snapshot.open("rb"))
+            except (FileNotFoundError, OSError):
+                return Response({"detail": "The original evidence file is missing from server storage."}, status=404)
+        else:
+            return Response({"detail": "No evidence image is stored for this incident."}, status=404)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @decorators.action(detail=False, methods=["get"], url_path="alerts")
     def alerts(self, request):
         # A cursor avoids relying on device clocks and lets clients catch up in batches.
@@ -152,7 +170,9 @@ class IncidentViewSet(viewsets.ModelViewSet):
                         headers={"Cache-Control": "no-store"})
 
     def get_queryset(self):
-        queryset = Incident.objects.select_related("source", "room", "verified_by", "assigned_tenant")
+        queryset = Incident.objects.select_related("source", "room", "verified_by", "assigned_tenant").annotate(
+            has_database_evidence=Exists(IncidentEvidence.objects.filter(incident_id=OuterRef("pk")))
+        )
         filters = IncidentFilterSerializer(data=self.request.query_params)
         filters.is_valid(raise_exception=True)
         values = filters.validated_data

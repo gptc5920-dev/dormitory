@@ -5,11 +5,13 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.utils import timezone
+from django.urls import reverse
+from django.db import transaction
 from rest_framework import serializers
 
 from tenants.models import Room, Tenant
 from .incident_descriptions import display_incident_details
-from .models import CameraSource, Incident, VideoJob
+from .models import CameraSource, Incident, IncidentEvidence, VideoJob
 
 
 def _validate_upload_size(upload, limit, label):
@@ -91,7 +93,36 @@ class IncidentSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         result = super().to_representation(instance)
         result["details"] = display_incident_details(instance)
+        has_evidence = getattr(instance, "has_database_evidence", None)
+        if has_evidence is None:
+            has_evidence = bool(instance.pk and IncidentEvidence.objects.filter(incident_id=instance.pk).exists())
+        if has_evidence or instance.snapshot:
+            url = reverse("incident-evidence", kwargs={"pk": instance.pk})
+            request = self.context.get("request")
+            result["snapshot"] = request.build_absolute_uri(url) if request else url
         return result
+
+    def _save_evidence(self, instance, upload):
+        IncidentEvidence.objects.update_or_create(incident=instance, defaults={"image": upload.read(), "content_type": upload.content_type})
+        instance.has_database_evidence = True
+        return instance
+
+    @transaction.atomic
+    def create(self, validated_data):
+        upload = validated_data.pop("snapshot", None)
+        instance = super().create(validated_data)
+        return self._save_evidence(instance, upload) if upload else instance
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        upload = validated_data.get("snapshot")
+        if upload:
+            validated_data.pop("snapshot")
+        elif "snapshot" in validated_data:
+            IncidentEvidence.objects.filter(incident=instance).delete()
+            instance.has_database_evidence = False
+        instance = super().update(instance, validated_data)
+        return self._save_evidence(instance, upload) if upload else instance
 
     def validate_snapshot(self, upload):
         return _validate_upload_size(upload, settings.MAX_IMAGE_UPLOAD_BYTES, "Snapshot")

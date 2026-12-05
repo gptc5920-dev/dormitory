@@ -169,7 +169,7 @@ class MainWorkflowTests(APITestCase):
         self.assertIn("possible_fire", [item["incident_type"] for item in first.data["detections"]])
         self.assertEqual(len(first.data["incidents_created"]), 1)
         incident = Incident.objects.get(pk=first.data["incidents_created"][0]["id"])
-        self.assertTrue(incident.snapshot.name)
+        self.assertTrue(incident.evidence.image)
 
         duplicate = self.client.post(
             "/api/monitoring/detect-frame/",

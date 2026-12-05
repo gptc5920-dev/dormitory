@@ -69,4 +69,12 @@ camera match suggestions; a match is never used to assign an incident
 automatically. Staff should confirm identity before taking action. Keep the
 model files under `face_models/` in the deployed backend image.
 
+Incident snapshots now use database storage and the authenticated
+`/api/incidents/<id>/evidence/` endpoint. Deploy the backend migration
+`monitoring.0005_incidentevidence` and the matching frontend together.
+To preserve existing snapshot files that are still available, run
+`python manage.py backfill_incident_evidence` in the backend terminal.
+Missing original files cannot be reconstructed; restore them from backup
+before running the command. Database backups now include new incident images.
+
 Reference: https://nixpacks.com/docs/configuration/file

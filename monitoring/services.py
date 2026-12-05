@@ -4,13 +4,12 @@ import json
 
 import cv2
 from django.conf import settings
-from django.core.files.base import ContentFile
 from django.db import transaction
 from django.utils import timezone
 
 from .detector import detector
 from .incident_descriptions import detection_description
-from .models import DetectionConfirmation, DetectionCooldown, Incident, VideoJob
+from .models import DetectionConfirmation, DetectionCooldown, Incident, IncidentEvidence, VideoJob
 from accounts.push import enqueue_incident_push
 
 
@@ -62,6 +61,7 @@ def confirm_detections(frame, detections, source_name, room=None, source=None, s
     return confirmed
 
 
+@transaction.atomic
 def create_detection_incidents(frame, detections, source_name, room=None, source=None, cooldown_scope="live"):
     confirmed = confirm_detections(frame, detections, source_name, room, source, cooldown_scope)
     accepted = []
@@ -88,7 +88,8 @@ def create_detection_incidents(frame, detections, source_name, room=None, source
             room=room,
         )
         if ok:
-            incident.snapshot.save(f"{incident.reference}.jpg", ContentFile(encoded.tobytes()), save=True)
+            IncidentEvidence.objects.create(incident=incident, image=encoded.tobytes())
+            incident.has_database_evidence = True
         created.append(incident)
         if incident.incident_type not in {Incident.Type.PERSON, Incident.Type.MANUAL, Incident.Type.OTHER}:
             enqueue_incident_push(incident.pk)
