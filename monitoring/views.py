@@ -105,6 +105,21 @@ class IncidentViewSet(viewsets.ModelViewSet):
     permission_classes = [IsDormitoryManager]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
+    @decorators.action(detail=False, methods=["get"], url_path="alerts")
+    def alerts(self, request):
+        # A cursor avoids relying on device clocks and lets clients catch up in batches.
+        cursor = request.query_params.get("after")
+        anomalies = Incident.objects.exclude(incident_type__in=[Incident.Type.MANUAL, Incident.Type.OTHER, Incident.Type.PERSON])
+        if cursor is None:
+            latest = anomalies.order_by("-pk").values_list("pk", flat=True).first() or 0
+            return Response({"cursor": latest, "results": []}, headers={"Cache-Control": "no-store"})
+        if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 18:
+            return Response({"detail": "Invalid alert cursor."}, status=400)
+        incidents = list(anomalies.filter(pk__gt=int(cursor)).select_related("source", "room").order_by("pk")[:100])
+        return Response({"cursor": incidents[-1].pk if incidents else int(cursor),
+                         "results": IncidentSerializer(incidents, many=True, context={"request": request}).data},
+                        headers={"Cache-Control": "no-store"})
+
     def get_queryset(self):
         queryset = Incident.objects.select_related("source", "room", "verified_by", "assigned_tenant")
         filters = IncidentFilterSerializer(data=self.request.query_params)

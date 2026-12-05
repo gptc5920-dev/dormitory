@@ -37,6 +37,13 @@ class ProductionSettingsTests(SimpleTestCase):
         self.assertEqual(database["OPTIONS"]["charset"], "utf8mb4")
         self.assertIn("STRICT_TRANS_TABLES", database["OPTIONS"]["init_command"])
 
+    def test_media_url_can_point_to_web_server(self):
+        self.assertEqual(self.read_settings()["MEDIA_URL"], "/media/")
+        self.assertEqual(
+            self.read_settings(MEDIA_URL="https://web.example/media/")["MEDIA_URL"],
+            "https://web.example/media/",
+        )
+
     def test_local_database_defaults_and_environment_precedence(self):
         with patch.object(Path, "is_file", return_value=True), patch.object(
             Path, "read_text", return_value='{"USER":"root","PORT":"3307","PASSWORD":""}'

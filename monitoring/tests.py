@@ -30,6 +30,19 @@ class MainWorkflowTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {response.data['token']}")
 
+    def test_alert_cursor_returns_new_anomalies_to_signed_in_devices(self):
+        self.assertIn(self.client.get('/api/incidents/alerts/').status_code, (401, 403))
+        self.authenticate()
+        old = Incident.objects.create(incident_type=Incident.Type.BOTTLE)
+        initial = self.client.get('/api/incidents/alerts/')
+        self.assertEqual(initial.data, {'cursor': old.pk, 'results': []})
+        Incident.objects.create(incident_type=Incident.Type.MANUAL)
+        new = Incident.objects.create(incident_type=Incident.Type.POSSIBLE_FIRE, source_name='Lobby')
+        response = self.client.get(f'/api/incidents/alerts/?after={old.pk}')
+        self.assertEqual(response.data['cursor'], new.pk)
+        self.assertEqual([item['id'] for item in response.data['results']], [new.pk])
+        self.assertEqual(self.client.get('/api/incidents/alerts/?after=-1').status_code, 400)
+
     def test_login_and_complete_incident_workflow(self):
         self.authenticate()
         created = self.client.post("/api/incidents/", {"incident_type": "manual", "details": "Noise after quiet hours", "room": self.room.id})
