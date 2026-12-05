@@ -137,6 +137,8 @@ class ConfirmationTests(TestCase):
         with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
             first = create_detection_incidents(self.frame, [bottle, gesture], "Lobby")
             self.assertEqual([item.incident_type for item in first], ["bottle"])
+            self.assertIn("of the camera view", first[0].details)
+            self.assertIn("1 bottle", first[0].details)
             second = create_detection_incidents(self.frame, [bottle, gesture], "Lobby")
             self.assertEqual([item.incident_type for item in second], ["possible_drinking"])
             self.assertEqual(second[0].status, "new")
