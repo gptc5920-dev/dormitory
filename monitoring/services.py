@@ -11,6 +11,7 @@ from django.utils import timezone
 from .detector import detector
 from .incident_descriptions import detection_description
 from .models import DetectionConfirmation, DetectionCooldown, Incident, VideoJob
+from accounts.push import enqueue_incident_push
 
 
 @transaction.atomic
@@ -89,6 +90,8 @@ def create_detection_incidents(frame, detections, source_name, room=None, source
         if ok:
             incident.snapshot.save(f"{incident.reference}.jpg", ContentFile(encoded.tobytes()), save=True)
         created.append(incident)
+        if incident.incident_type not in {Incident.Type.PERSON, Incident.Type.MANUAL, Incident.Type.OTHER}:
+            enqueue_incident_push(incident.pk)
     return created
 
 

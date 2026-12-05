@@ -5,6 +5,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from accounts.views import LoginView, LogoutView, MeView, PasswordChangeView, UserViewSet
+from accounts.push import PushConfigView, PushSubscriptionView
 from monitoring.views import (
     CameraSourceViewSet,
     DashboardSummaryView,
@@ -39,6 +40,8 @@ urlpatterns = [
     path("api/auth/logout/", LogoutView.as_view(), name="logout"),
     path("api/auth/me/", MeView.as_view(), name="me"),
     path("api/auth/change-password/", PasswordChangeView.as_view(), name="change-password"),
+    path("api/push/config/", PushConfigView.as_view(), name="push-config"),
+    path("api/push/subscription/", PushSubscriptionView.as_view(), name="push-subscription"),
     path("api/dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("api/reports/summary/", ReportSummaryView.as_view(), name="report-summary"),
     path("api/monitoring/status/", DetectorStatusView.as_view(), name="detector-status"),

@@ -18,3 +18,11 @@ class User(AbstractUser):
     @property
     def is_dormitory_manager(self):
         return self.is_superuser or self.role in {self.Role.ADMIN, self.Role.MANAGER}
+
+
+class PushSubscription(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="push_subscriptions")
+    endpoint_hash = models.CharField(max_length=64, unique=True)
+    endpoint = models.TextField()
+    p256dh = models.CharField(max_length=128)
+    auth = models.CharField(max_length=128)

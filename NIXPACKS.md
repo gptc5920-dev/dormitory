@@ -45,6 +45,18 @@ The frontend uses HTTPS for API requests; an HTTP API URL would be blocked by
 the browser when the frontend is served over HTTPS.
 Redeploy the backend after changing it.
 
+For Web Push, generate one VAPID key pair in a private backend terminal with
+`python manage.py generate_vapid_keys`. Add the resulting `VAPID_PUBLIC_KEY`
+and `VAPID_PRIVATE_KEY` as runtime environment variables, and set
+`VAPID_SUBJECT` to a contact URI such as `mailto:admin@example.com`. Treat the
+private key as a secret. Keep the same keys across redeployments; changing them
+requires devices to enable push again. Each manager must enable push in Settings
+on each device. iPhone users must first add the site to the Home Screen and open
+the installed web app. Push delivery requires the backend to reach the browser
+push services over HTTPS. Recorded anomaly incidents trigger notifications;
+unmatched face warnings are not recorded incidents and do not trigger Web Push.
+Delivery is best-effort and depends on the push service and device settings.
+
 Use a supported database server, such as MySQL 8.4. The local MariaDB 10.4
 instance is too old for the current Django version. Configure persistent
 storage for `/app/media` and `/app/models`.
